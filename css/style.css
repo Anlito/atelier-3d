@@ -429,3 +429,5 @@ dialog.dlg.full[open] { display: flex; flex-direction: column; }
   background: conic-gradient(#ef4444, #f59e0b, #facc15, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444); }
 .colors .cpick.on { border: 2px solid #0001; outline: 2px solid var(--ink); outline-offset: 1px; }
 .colors .cpick input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; border: 0; padding: 0; }
+.colors .cmulti { aspect-ratio: 1; padding: 0; border-radius: 50%; border: 2px solid #0001; background: conic-gradient(#3b82f6 0 25%, #ef4444 0 50%, #22c55e 0 75%, #facc15 0); }
+.colors .cmulti.on { outline: 2px solid var(--ink); outline-offset: 1px; }

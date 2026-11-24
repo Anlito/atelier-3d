@@ -22,17 +22,17 @@ export const clearCache = () => cache.clear();
 
 /* ---------- outils géométriques ---------- */
 
-/** Rend une géométrie propre : sans index, uniquement position + normal,
+/** Rend une géométrie propre : sans index, uniquement position + normal (+ couleur si keepColor),
  *  sans triangles plats, faces tournées vers l'extérieur. */
-export function clean(geo) {
+export function clean(geo, keepColor = false) {
   if (geo.index) geo = geo.toNonIndexed();
-  for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal') geo.deleteAttribute(k);
+  for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal' && !(keepColor && k === 'color')) geo.deleteAttribute(k);
   geo.morphAttributes = {};
   geo.clearGroups();
   if (!geo.attributes.normal) geo.computeVertexNormals();
-  const P = geo.attributes.position.array, N = geo.attributes.normal.array;
+  const P = geo.attributes.position.array, N = geo.attributes.normal.array, C = keepColor ? geo.attributes.color?.array : null;
   const triCount = P.length / 9;
-  const pos = [], nor = [];
+  const pos = [], nor = [], col = [];
   let vol = 0, dir = 0;
   for (let t = 0; t < triCount; t++) {
     const i = t * 9;
@@ -44,13 +44,14 @@ export function clean(geo) {
     if (fx * fx + fy * fy + fz * fz < 1e-12) continue; // triangle plat
     vol += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
     dir += fx * N[i] + fy * N[i + 1] + fz * N[i + 2];
-    for (let k = 0; k < 9; k++) { pos.push(P[i + k]); nor.push(N[i + k]); }
+    for (let k = 0; k < 9; k++) { pos.push(P[i + k]); nor.push(N[i + k]); if (C) col.push(C[i + k]); }
   }
   if (vol < 0) { // faces à l'envers : on inverse l'ordre des sommets
     for (let i = 0; i < pos.length; i += 9) {
       for (let k = 0; k < 3; k++) {
         let tmp = pos[i + 3 + k]; pos[i + 3 + k] = pos[i + 6 + k]; pos[i + 6 + k] = tmp;
         tmp = nor[i + 3 + k]; nor[i + 3 + k] = nor[i + 6 + k]; nor[i + 6 + k] = tmp;
+        if (C) { tmp = col[i + 3 + k]; col[i + 3 + k] = col[i + 6 + k]; col[i + 6 + k] = tmp; }
       }
     }
     dir = -dir;
@@ -59,6 +60,7 @@ export function clean(geo) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  if (C) g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   return g;
 }
 
@@ -72,7 +74,7 @@ function fit(geo, s) {
   return geo;
 }
 
-function brush(g) { const b = new Brush(clean(g)); b.updateMatrixWorld(); return b; }
+function brush(g, keepColor = false) { const b = new Brush(clean(g, keepColor)); b.updateMatrixWorld(); return b; }
 function csg(a, b, op) { return evaluator.evaluate(brush(a), brush(b), op).geometry; }
 
 function flatExtrude(shapes, curveSegments = 24) {
@@ -258,14 +260,19 @@ export function buildGeometry(type, s, p = {}) {
 }
 
 /** Fusionne : union des pièces de matière, moins l'union des trous (géométries en coordonnées monde). */
-export function combine(solids, holes = []) {
-  let acc = null;
-  for (const g of solids) { const b = brush(g); acc = acc ? evaluator.evaluate(acc, b, ADDITION) : b; }
-  if (!acc) return null;
-  if (holes.length) {
-    let h = null;
-    for (const g of holes) { const b = brush(g); h = h ? evaluator.evaluate(h, b, ADDITION) : b; }
-    acc = evaluator.evaluate(acc, h, SUBTRACTION);
-  }
-  return clean(acc.geometry);
+/** colors = true : chaque géométrie porte un attribut « color », gardé dans le résultat (fusion multicolore). */
+export function combine(solids, holes = [], colors = false) {
+  const before = evaluator.attributes;
+  if (colors) evaluator.attributes = ['position', 'normal', 'color'];
+  try {
+    let acc = null;
+    for (const g of solids) { const b = brush(g, colors); acc = acc ? evaluator.evaluate(acc, b, ADDITION) : b; }
+    if (!acc) return null;
+    if (holes.length) {
+      let h = null;
+      for (const g of holes) { const b = brush(g, colors); h = h ? evaluator.evaluate(h, b, ADDITION) : b; }
+      acc = evaluator.evaluate(acc, h, SUBTRACTION);
+    }
+    return clean(acc.geometry, colors);
+  } finally { evaluator.attributes = before; }
 }

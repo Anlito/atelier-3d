@@ -103,7 +103,8 @@ function newObj(type, o = {}) {
 function makeMaterial(o) {
   if (o.kind === 'hole') return new THREE.MeshStandardMaterial({ color: 0xe11d48, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide, roughness: 0.6 });
   if (o.kind === 'ghost') return new THREE.MeshStandardMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide });
-  const m = new THREE.MeshStandardMaterial({ color: o.color, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide });
+  const multi = o.type === 'custom' && o.params.multi && geoStore.has(o.params.geoId + ':c');
+  const m = new THREE.MeshStandardMaterial({ color: multi ? '#ffffff' : o.color, vertexColors: multi, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide });
   if (state.xray) { m.transparent = true; m.opacity = 0.3; m.depthWrite = false; }
   return m;
 }
@@ -111,6 +112,10 @@ function syncMesh(o) {
   if (!o.mesh) { o.mesh = new THREE.Mesh(); o.mesh.userData.obj = o; scene.add(o.mesh); }
   const m = o.mesh;
   m.geometry = buildGeometry(o.type, o.size, o.params);
+  if (o.type === 'custom' && !m.geometry.attributes.color) { // couleurs gardées à la fusion
+    const c = geoStore.get(o.params.geoId + ':c');
+    if (c && c.length === m.geometry.attributes.position.count * 3) m.geometry.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+  }
   if (!m.geometry.boundsTree) try { m.geometry.computeBoundsTree(); } catch { /* visée classique */ }
   m.material?.dispose?.(); m.material = makeMaterial(o);
   m.renderOrder = o.kind === 'solid' ? 0 : 2;
@@ -190,7 +195,11 @@ const b64ToF32 = s => { const b = atob(s), u = new Uint8Array(b.length); for (le
 function projectData() {
   const geos = {};
   // les pièces fusionnées, y compris celles cachées dans une fusion (pour pouvoir défusionner)
-  const walk = list => { for (const o of list) { if (o.type === 'custom' && geoStore.has(o.params.geoId)) geos[o.params.geoId] = f32ToB64(geoStore.get(o.params.geoId)); if (o.params?.src) walk(o.params.src); } };
+  const walk = list => { for (const o of list) {
+    if (o.type === 'custom' && geoStore.has(o.params.geoId)) geos[o.params.geoId] = f32ToB64(geoStore.get(o.params.geoId));
+    if (o.type === 'custom' && geoStore.has(o.params.geoId + ':c')) geos[o.params.geoId + ':c'] = f32ToB64(geoStore.get(o.params.geoId + ':c'));
+    if (o.params?.src) walk(o.params.src);
+  } };
   walk(state.objects);
   return { app: 'atelier3d', version: 1, name: $('#proj-name').value, objects: state.objects.map(ser), geos, mission: mission ? { id: mission.def.id, i: mission.i } : null };
 }
@@ -545,7 +554,7 @@ window.addEventListener('pointermove', e => {
   if (state.mode === 'drill') {
     const h = pick(e, o => o.kind === 'solid');
     setHover(h ? h.object.userData.obj : null);
-    if (h) { const s = drillSpec(h); drillPrev.geometry = drill.shape === 'round' ? cylGeo : boxGeo; drillPrev.position.copy(s.center); drillPrev.quaternion.copy(s.q); drillPrev.scale.set(s.size.x, s.size.y, s.size.z); drillPrev.visible = true; $('#drill-depth-info').textContent = `Épaisseur traversée : ${r2(s.t)} mm`; }
+    if (h) { const s = drillSpec(h); drillPrev.geometry = drill.shape === 'round' ? cylGeo : boxGeo; drillPrev.position.copy(s.center); drillPrev.quaternion.copy(s.q); drillPrev.scale.set(s.size.x, s.size.y, s.size.z); drillPrev.visible = true; $('#drill-depth-info').textContent = `Épaisseur traversée : ${r2(s.t)} mm${s.pieces > 1 ? ` (${s.pieces} pièces)` : ''}`; }
     else drillPrev.visible = false;
     return;
   }
@@ -604,18 +613,22 @@ function drillSpec(hit) {
   if (n.dot(ray.ray.direction) > 0) n.negate();
   const p = hit.point.clone(), g = state.grid;
   for (const k of ['x', 'y', 'z']) if (Math.abs(n[k]) < 0.02) p[k] = Math.round(p[k] / g) * g;
-  let len, center, t;
+  let len, center, t, pieces = 1;
   if (drill.auto) {
     const rc = new THREE.Raycaster(p.clone().addScaledVector(n, -0.02), n.clone().negate(), 0, 3000);
-    const hs = rc.intersectObject(mesh, false);
-    t = hs.length ? hs[0].distance + 0.02 : 5;
+    const sel = [...state.selected].filter(o => o.kind === 'solid' && o.mesh.visible);
+    const multi = sel.length > 1 && sel.includes(mesh.userData.obj);
+    const hs = rc.intersectObjects(multi ? sel.map(o => o.mesh) : [mesh], false);
+    // une seule pièce : on s'arrête à sa première sortie ; plusieurs pièces sélectionnées : on traverse tout ce qui est sur le chemin
+    t = hs.length ? (multi ? hs[hs.length - 1] : hs[0]).distance + 0.02 : 5;
+    pieces = multi ? new Set(hs.map(h => h.object)).size : 1;
     len = t + 2; center = p.clone().addScaledVector(n, -t / 2);
   } else { t = drill.depth; len = t + 1; center = p.clone().addScaledVector(n, 1 - len / 2); }
   const up = Math.abs(n.y) > 0.9 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
   const zA = up.sub(n.clone().multiplyScalar(up.dot(n))).normalize(), xA = new THREE.Vector3().crossVectors(n, zA);
   const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xA, n, zA));
   const size = drill.shape === 'round' ? { x: drill.d, y: len, z: drill.d } : { x: drill.w, y: len, z: drill.h };
-  return { center, q, size, t };
+  return { center, q, size, t, pieces };
 }
 function drillAt(hit) {
   const s = drillSpec(hit), pr = H.DRILL_PRESETS.find(p => p.k === drill.preset);
@@ -624,7 +637,7 @@ function drillAt(hit) {
   o.pos = { x: r2(s.center.x), y: r2(s.center.y), z: r2(s.center.z) };
   o.quat = s.q.toArray();
   emit('drill', false); emit('hole', false);
-  flash(`✅ Trou percé : <b>${label}</b>, ${r2(s.t)} mm d’épaisseur traversée. Clique encore pour en percer un autre, ou <b>Échap</b> pour terminer.`);
+  flash(`✅ Trou percé : <b>${label}</b>, ${r2(s.t)} mm traversés${s.pieces > 1 ? ` à travers <b>${s.pieces} pièces</b>` : ''}. Clique encore pour en percer un autre, ou <b>Échap</b> pour terminer.`);
   addObject(o, { place: false });
 }
 function setMode(m) {
@@ -704,8 +717,9 @@ function renderProps() {
       <button data-act="kind:hole" class="${o.kind === 'hole' ? 'on' : ''}" data-title="🕳️ Trou" data-help="L’objet devient un trou qui creuse toutes les pièces qu’il traverse. Raccourci : H">${KI.hole}Trou</button>
       <button data-act="kind:ghost" class="${o.kind === 'ghost' ? 'on' : ''}" data-title="👻 Repère" data-help="L’objet n’est jamais imprimé : il sert juste à mesurer ou à vérifier que tout rentre.">${KI.ghost}Repère</button>
     </div>
-    ${o.kind === 'solid' ? `<div class="colors">${COLORS.map(c => `<button data-act="color:${c}" style="background:${c}" class="${c === o.color ? 'on' : ''}" title="${COLOR_NAMES[c]}" aria-label="Couleur ${COLOR_NAMES[c]}"></button>`).join('')}
-      <label class="cpick ${COLORS.includes(o.color) ? '' : 'on'}" title="Une autre couleur…" style="background:${COLORS.includes(o.color) ? '' : o.color}"><input type="color" data-colorpick value="${o.color}" aria-label="Choisir une autre couleur"></label></div>` : ''}
+    ${o.kind === 'solid' ? `<div class="colors">${COLORS.map(c => `<button data-act="color:${c}" style="background:${c}" class="${c === o.color && !o.params.multi ? 'on' : ''}" title="${COLOR_NAMES[c]}" aria-label="Couleur ${COLOR_NAMES[c]}"></button>`).join('')}
+      ${o.type === 'custom' && geoStore.has(o.params.geoId + ':c') ? `<button data-act="multi" class="cmulti ${o.params.multi ? 'on' : ''}" title="Couleurs d’origine des pièces fusionnées" aria-label="Couleurs d’origine"></button>` : ''}
+      <label class="cpick ${COLORS.includes(o.color) || o.params.multi ? '' : 'on'}" title="Une autre couleur…" style="background:${COLORS.includes(o.color) ? '' : o.color}"><input type="color" data-colorpick value="${o.color}" aria-label="Choisir une autre couleur"></label></div>` : ''}
     ${typeParams(o)}
     <h4>Dimensions <small>en mm</small></h4>
     <div class="row3">${num('sx', 'Largeur', o.size.x, 'Taille de gauche à droite.')}${num('sy', 'Profondeur', o.size.z, 'Taille de l’avant vers l’arrière.')}${num('sz', 'Hauteur', o.size.y, 'Taille de bas en haut.')}</div>
@@ -770,11 +784,11 @@ $('#props').addEventListener('click', onActClick);
 // couleur libre : on voit la couleur changer en direct, et on l'enregistre quand le choix est fait
 $('#props').addEventListener('input', e => {
   if (!e.target.matches('[data-colorpick]')) return;
-  for (const o of state.selected) { o.color = e.target.value; o.mesh.material.color?.set(o.color); }
+  for (const o of state.selected) { o.color = e.target.value; if (!o.params.multi) o.mesh.material.color?.set(o.color); }
 });
 $('#props').addEventListener('change', e => {
   if (!e.target.matches('[data-colorpick]')) return;
-  for (const o of state.selected) { o.color = e.target.value; syncMesh(o); }
+  for (const o of state.selected) { o.color = e.target.value; if (o.params.multi) o.params.multi = false; syncMesh(o); }
   pushHistory(); refreshUI();
 });
 $('#ctxbar').addEventListener('click', onActClick);
@@ -782,7 +796,8 @@ function onActClick(e) {
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const [a, x, y] = btn.dataset.act.split(':'), sel = [...state.selected];
   if (a === 'kind') return setKind(sel, x);
-  if (a === 'color') { sel.forEach(o => { o.color = x.startsWith('#') ? x : '#' + x; syncMesh(o); }); pushHistory(); return refreshUI(); }
+  if (a === 'color') { sel.forEach(o => { o.color = x.startsWith('#') ? x : '#' + x; if (o.params.multi) o.params.multi = false; syncMesh(o); }); pushHistory(); return refreshUI(); }
+  if (a === 'multi') { sel.forEach(o => { o.params.multi = true; syncMesh(o); }); pushHistory(); return refreshUI(); }
   if (a === 'rot') return rotateSel(x, +y);
   if (a === 'drop') return dropSel();
   if (a === 'dup') return duplicateSel();
@@ -885,13 +900,44 @@ function alignSel(axis, where = 'mid') {
   }
   emit('align', false); pushHistory(); refreshUI();
 }
+/** Donne à toute une géométrie la même couleur (attribut « color »). */
+function paint(g, hex) {
+  const c = new THREE.Color(hex), n = g.attributes.position.count, a = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
+  g.setAttribute('color', new THREE.BufferAttribute(a, 3)); return g;
+}
+// Les parois des trous prennent la couleur de la pièce qu'elles creusent
+const HOLE_MARK = '#ff00ff';
+function colorHoleWalls(geo, solids, main) {
+  const P = geo.attributes.position.array, C = geo.attributes.color.array, mark = new THREE.Color(HOLE_MARK);
+  const rc = new THREE.Raycaster(), up = new THREE.Vector3(0.0123, 1, 0.0071).normalize();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), p = new THREE.Vector3();
+  const inside = (o, pt) => { rc.set(pt, up); return rc.intersectObject(o.mesh, false).length % 2 === 1; };
+  for (let t = 0; t < P.length; t += 9) {
+    if (Math.abs(C[t] - mark.r) + Math.abs(C[t + 1] - mark.g) + Math.abs(C[t + 2] - mark.b) > 0.02) continue;
+    a.fromArray(P, t); b.fromArray(P, t + 3); c.fromArray(P, t + 6);
+    n.subVectors(c, b).cross(b.clone().sub(a)).normalize(); // vers la matière (à l'opposé du vide du trou)
+    p.addVectors(a, b).add(c).divideScalar(3).addScaledVector(n, 0.05);
+    const owner = solids.find(o => inside(o, p)) || solids.find(o => inside(o, p.clone().addScaledVector(n, -0.1))) || main;
+    const col = new THREE.Color(owner.color);
+    for (let k = 0; k < 9; k += 3) { C[t + k] = col.r; C[t + k + 1] = col.g; C[t + k + 2] = col.b; }
+  }
+  geo.attributes.color.needsUpdate = true;
+}
+const vol = o => { const b = worldBox(o); return (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z); };
 async function mergeSel() {
   const sel = [...state.selected].filter(o => o.kind !== 'ghost');
   if (sel.length < 2) return toast('Sélectionne au moins 2 objets pour les fusionner : glisse un rectangle autour, ou Maj + clic sur chacun.');
   const solids = sel.filter(o => o.kind === 'solid'), holes = sel.filter(o => o.kind === 'hole');
   busy(true, 'Fusion en cours…'); await nextFrame();
   let geo;
-  try { geo = solids.length ? combine(solids.map(baked), holes.map(baked)) : combine(holes.map(baked)); }
+  // une pièce déjà multicolore garde ses couleurs, les autres prennent leur couleur
+  const colored = o => { const g = baked(o); return o.type === 'custom' && o.params.multi && g.attributes.color ? g : paint(g, o.color); };
+  const main = solids.reduce((a, b) => (vol(b) > vol(a) ? b : a), solids[0]);
+  try {
+    geo = solids.length ? combine(solids.map(colored), holes.map(h => paint(baked(h), HOLE_MARK)), true) : combine(holes.map(baked));
+    if (geo?.attributes.color) colorHoleWalls(geo, solids, main);
+  }
   catch (e) { console.error(e); busy(false); return toast('Oups, la fusion n’a pas marché avec ces formes. Essaie de les déplacer un tout petit peu.'); }
   busy(false);
   if (!geo || !geo.attributes.position.count) return toast('Le résultat est vide : les trous ont tout creusé !');
@@ -900,9 +946,11 @@ async function mergeSel() {
   geo.translate(-c.x, -c.y, -c.z);
   const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   geoStore.set(id, new Float32Array(geo.attributes.position.array));
+  if (geo.attributes.color) geoStore.set(id + ':c', new Float32Array(geo.attributes.color.array));
+  const multi = !!geo.attributes.color && new Set(solids.map(o => o.params.multi ? 'multi' : o.color)).size > 1;
   const size = { x: r2(s.x), y: r2(s.y), z: r2(s.z) };
   // On garde les objets d'origine et la position de départ : « Défusionner » pourra les remettre
-  const o = newObj('custom', { kind: solids.length ? 'solid' : 'hole', color: solids[0]?.color, size, params: { geoId: id, src: sel.map(ser), frame: { pos: { x: c.x, y: c.y, z: c.z }, size: { ...size } } } });
+  const o = newObj('custom', { kind: solids.length ? 'solid' : 'hole', color: main?.color, size, params: { geoId: id, multi, src: sel.map(ser), frame: { pos: { x: c.x, y: c.y, z: c.z }, size: { ...size } } } });
   o.pos = { x: c.x, y: c.y, z: c.z };
   removeObjects(sel);
   emit('merge', false);
@@ -950,8 +998,9 @@ async function setPreview(on) {
   try {
     for (const s of solids) {
       const hs = holesFor([s]);
-      const g = hs.length ? combine([baked(s)], hs.map(baked)) : baked(s);
-      if (g) { const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: s.color, roughness: 0.5, side: THREE.DoubleSide })); scene.add(m); previewMeshes.push(m); }
+      const multi = s.mesh.material.vertexColors && s.mesh.geometry.attributes.color; // pièce fusionnée multicolore
+      const g = hs.length ? (multi ? combine([baked(s)], hs.map(h => paint(baked(h), s.color)), true) : combine([baked(s)], hs.map(baked))) : baked(s);
+      if (g) { const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: multi ? '#ffffff' : s.color, vertexColors: !!multi, roughness: 0.5, side: THREE.DoubleSide })); scene.add(m); previewMeshes.push(m); }
     }
   } catch (e) { console.error(e); toast('Le calcul de l’aperçu a échoué pour une des pièces.'); }
   busy(false);
