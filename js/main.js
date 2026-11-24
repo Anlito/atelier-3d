@@ -19,7 +19,12 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
 
 const PLATE = 220, MAXH = 250;
-const COLORS = ['#3b82f6', '#ef4444', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#14b8a6', '#f97316', '#facc15', '#64748b', '#111827', '#f8fafc'];
+const COLORS = ['#3b82f6', '#ef4444', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#14b8a6', '#f97316', '#facc15', '#64748b', '#111827', '#f8fafc',
+  '#8b5a2b', '#5c3a1e', '#d2b48c', '#991b1b', '#166534', '#84cc16', '#1e3a8a', '#7dd3fc', '#f9a8d4', '#6b21a8', '#cbd5e1', '#c9a227'];
+const COLOR_NAMES = { '#3b82f6': 'Bleu', '#ef4444': 'Rouge', '#22c55e': 'Vert', '#f59e0b': 'Orange doré', '#a855f7': 'Violet', '#ec4899': 'Rose', '#14b8a6': 'Turquoise',
+  '#f97316': 'Orange', '#facc15': 'Jaune', '#64748b': 'Gris', '#111827': 'Noir', '#f8fafc': 'Blanc', '#8b5a2b': 'Marron', '#5c3a1e': 'Marron foncé', '#d2b48c': 'Beige',
+  '#991b1b': 'Bordeaux', '#166534': 'Vert foncé', '#84cc16': 'Vert pomme', '#1e3a8a': 'Bleu marine', '#7dd3fc': 'Bleu ciel', '#f9a8d4': 'Rose clair', '#6b21a8': 'Violet foncé',
+  '#cbd5e1': 'Gris clair', '#c9a227': 'Or' };
 const DEF = {
   cube: { name: 'Cube', size: [20, 20, 20] },
   cylinder: { name: 'Cylindre', size: [20, 20, 20], params: { seg: 64 } },
@@ -37,6 +42,7 @@ const DEF = {
 
 const state = { objects: [], selected: new Set(), mode: 'select', grid: 1, rotStep: 90, preview: false, xray: false, events: new Set(), lock: false };
 let uid = 1, colorIdx = 0;
+let flatPick = null; // pièce en attente du clic « mettre à plat »
 
 /* ================= Scène 3D ================= */
 const view = $('#view');
@@ -234,6 +240,7 @@ function renderCtxbar() {
     <span class="cb-sep"></span>
     <button data-act="gizmo:translate" class="${gizmo === 'translate' ? 'on' : ''}" data-title="✥ Flèches 3D (M)" data-help="Affiche 3 flèches : <b style=&quot;color:#dc2626&quot;>rouge</b> = gauche ↔ droite, <b style=&quot;color:#16a34a&quot;>vert</b> = monter ↕ descendre, <b style=&quot;color:#2563eb&quot;>bleu</b> = avant ↔ arrière. Tire une flèche pour bouger sur un seul axe.">${ic('move')}</button>
     <button data-act="gizmo:rotate" class="${gizmo === 'rotate' ? 'on' : ''}" data-title="⟲ Tourner en 3D (R)" data-help="Affiche 3 anneaux de couleur : tire un anneau pour faire tourner l’objet dans ce sens, par pas de 15°.">${ic('rot3')}</button>
+    <button data-act="flat" class="${flatPick ? 'on' : ''}" data-title="▁ Mettre à plat" data-help="Clique ce bouton, puis clique sur la <b>face</b> de la pièce qui doit toucher le plateau : la pièce tourne pour se poser bien à plat sur cette face, puis descend sur ce qu’il y a en dessous.">${ic('flat')}</button>
     <button data-act="flip" data-title="⤵ Retourner" data-help="Met l’objet la tête en bas (demi-tour). Pratique pour percer le fond d’une boîte ou le dessus d’un couvercle.">${ic('flip')}</button>
     <span class="cb-sep"></span>
     <button data-act="dup" data-title="⧉ Dupliquer (Ctrl + D)" data-help="Fait une copie juste à côté.">${ic('copy')}</button>
@@ -448,7 +455,8 @@ $('#handles').addEventListener('pointerup', () => {
   o.size = { x: r2(n.nx), y: r2(n.ny), z: r2(n.nz) }; o.pos = { x: r2(n.c.x), y: r2(n.c.y), z: r2(n.c.z) };
   syncMesh(o); linkLid(o); emit('resize', false); pushHistory(); refreshUI();
 });
-function selectOnly(o) { state.selected.clear(); if (o) state.selected.add(o); refreshUI(); }
+function selectOnly(o) {
+  if (flatPick && flatPick !== o) { flatPick = null; renderer.domElement.style.cursor = ''; } state.selected.clear(); if (o) state.selected.add(o); refreshUI(); }
 
 function renderOutliner() {
   const el = $('#outliner');
@@ -484,6 +492,14 @@ view.addEventListener('dblclick', e => {
 });
 view.addEventListener('pointerdown', e => {
   if (e.target !== renderer.domElement || e.button !== 0) return;
+  if (flatPick) { // mode « mettre à plat » : un clic sur la pièce choisie
+    e.stopPropagation(); controls.enabled = false;
+    const h = pick(e, o => o === flatPick);
+    if (h) layFlat(flatPick, h);
+    else { flatPick = null; renderer.domElement.style.cursor = ''; renderCtxbar(); toast('Mise à plat annulée : il fallait cliquer sur la pièce elle-même.'); }
+    setTimeout(() => { controls.enabled = true; });
+    return;
+  }
   if (tc.object && tc.axis) { controls.enabled = false; return; } // on attrape une flèche ou un anneau 3D
   if (state.preview) setPreview(false);
   if (state.mode === 'drill') {
@@ -688,7 +704,8 @@ function renderProps() {
       <button data-act="kind:hole" class="${o.kind === 'hole' ? 'on' : ''}" data-title="🕳️ Trou" data-help="L’objet devient un trou qui creuse toutes les pièces qu’il traverse. Raccourci : H">${KI.hole}Trou</button>
       <button data-act="kind:ghost" class="${o.kind === 'ghost' ? 'on' : ''}" data-title="👻 Repère" data-help="L’objet n’est jamais imprimé : il sert juste à mesurer ou à vérifier que tout rentre.">${KI.ghost}Repère</button>
     </div>
-    ${o.kind === 'solid' ? `<div class="colors">${COLORS.map(c => `<button data-act="color:${c}" style="background:${c}" class="${c === o.color ? 'on' : ''}" aria-label="Couleur ${c}"></button>`).join('')}</div>` : ''}
+    ${o.kind === 'solid' ? `<div class="colors">${COLORS.map(c => `<button data-act="color:${c}" style="background:${c}" class="${c === o.color ? 'on' : ''}" title="${COLOR_NAMES[c]}" aria-label="Couleur ${COLOR_NAMES[c]}"></button>`).join('')}
+      <label class="cpick ${COLORS.includes(o.color) ? '' : 'on'}" title="Une autre couleur…" style="background:${COLORS.includes(o.color) ? '' : o.color}"><input type="color" data-colorpick value="${o.color}" aria-label="Choisir une autre couleur"></label></div>` : ''}
     ${typeParams(o)}
     <h4>Dimensions <small>en mm</small></h4>
     <div class="row3">${num('sx', 'Largeur', o.size.x, 'Taille de gauche à droite.')}${num('sy', 'Profondeur', o.size.z, 'Taille de l’avant vers l’arrière.')}${num('sz', 'Hauteur', o.size.y, 'Taille de bas en haut.')}</div>
@@ -750,6 +767,16 @@ function applyField(o, f, t) {
   pushHistory(); refreshUI();
 }
 $('#props').addEventListener('click', onActClick);
+// couleur libre : on voit la couleur changer en direct, et on l'enregistre quand le choix est fait
+$('#props').addEventListener('input', e => {
+  if (!e.target.matches('[data-colorpick]')) return;
+  for (const o of state.selected) { o.color = e.target.value; o.mesh.material.color?.set(o.color); }
+});
+$('#props').addEventListener('change', e => {
+  if (!e.target.matches('[data-colorpick]')) return;
+  for (const o of state.selected) { o.color = e.target.value; syncMesh(o); }
+  pushHistory(); refreshUI();
+});
 $('#ctxbar').addEventListener('click', onActClick);
 function onActClick(e) {
   const btn = e.target.closest('[data-act]'); if (!btn) return;
@@ -769,6 +796,7 @@ function onActClick(e) {
   if (a === 'drill') return setMode('drill');
   if (a === 'gizmo') return setGizmo(x);
   if (a === 'flip') return rotateSel('x', 1, 180);
+  if (a === 'flat') return startFlat(sel[0]);
   if (a === 'unmerge') return unmergeSel();
 }
 function linkLid(box) {
@@ -792,6 +820,24 @@ function rotateSel(axis, sign, deg = state.rotStep) {
   const q = new THREE.Quaternion().setFromAxisAngle(ax, sign * deg * Math.PI / 180);
   for (const o of state.selected) { const b0 = worldBox(o).min.y; o.quat = new THREE.Quaternion().fromArray(o.quat).premultiply(q).normalize().toArray(); syncTransform(o); setMinY(o, b0); }
   emit('rotate', false); pushHistory(); refreshUI();
+}
+/* ----- Mettre à plat : on clique la face qui doit être en dessous ----- */
+function startFlat(o) {
+  flatPick = flatPick === o ? null : o; // second clic sur le bouton : on annule
+  renderer.domElement.style.cursor = flatPick ? 'crosshair' : '';
+  renderCtxbar();
+  if (flatPick) flash('▁ <b>Mettre à plat</b> : clique sur la <b>face</b> de la pièce qui doit toucher le plateau. (Échap pour annuler)');
+}
+function layFlat(o, h) {
+  const n = h.face.normal.clone().transformDirection(o.mesh.matrixWorld).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, -1, 0));
+  o.quat = new THREE.Quaternion().fromArray(o.quat).premultiply(q).normalize().toArray();
+  syncTransform(o);
+  flatPick = null; renderer.domElement.style.cursor = '';
+  state.selected = new Set([o]);
+  dropSel(); // il descend sur ce qu'il y a en dessous (et l'historique est enregistré)
+  flash('▁ Pièce posée à plat sur la face choisie.');
+  emit('flat');
 }
 function dropSel() {
   const down = new THREE.Vector3(0, -1, 0);
@@ -1320,7 +1366,7 @@ window.addEventListener('keydown', e => {
   if (ctrl && k === 'd') { e.preventDefault(); return duplicateSel(); }
   if (ctrl && e.shiftKey && k === 'g') { e.preventDefault(); return unmergeSel(); }
   if (ctrl && k === 'g') { e.preventDefault(); return mergeSel(); }
-  if (k === 'escape') { if (gizmo) { gizmo = null; syncGizmo(); renderCtxbar(); return; } if (state.mode === 'drill') return setMode('select'); if (state.preview) return setPreview(false); return selectOnly(null); }
+  if (k === 'escape') { if (flatPick) { flatPick = null; renderer.domElement.style.cursor = ''; return renderCtxbar(); } if (gizmo) { gizmo = null; syncGizmo(); renderCtxbar(); return; } if (state.mode === 'drill') return setMode('select'); if (state.preview) return setPreview(false); return selectOnly(null); }
   if (k === 'p' && !ctrl) return setMode(state.mode === 'drill' ? 'select' : 'drill');
   if (k === 'm' && !ctrl && sel.length) return setGizmo('translate');
   if (k === 'r' && !ctrl && sel.length) return setGizmo('rotate');

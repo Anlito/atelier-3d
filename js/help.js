@@ -163,7 +163,7 @@ export const GUIDE = [
     <p><b>Déplacer :</b> clique dessus et glisse. Elle avance par pas de la grille (1 mm par défaut, réglable en bas).</p>
     <p><b>Taille :</b> tire les <b>petits carrés blancs</b> aux coins (ou les ronds sur les bords) pour agrandir ; le rond orange du dessus change la hauteur. Maintiens <b>Maj</b> pour garder les proportions. Tu peux aussi cliquer sur une mesure et la taper.</p><p><b>Déplacer sur un axe :</b> bouton ✥ <b>Flèches 3D</b> (touche M) : rouge = gauche ↔ droite, vert = monter / descendre, bleu = avant ↔ arrière.</p>
     <p><b>Hauteur :</b> la case Z dit à quelle hauteur est le bas de l’objet. <b>Poser</b> le fait descendre sur ce qui est en dessous (le plateau ou une autre pièce).</p>
-    <p><b>Tourner :</b> bouton <b>Tourner en 3D</b> (touche R) : tire un des 3 anneaux, par pas de 15°. Le bouton ⤵ <b>Retourner</b> met l’objet la tête en bas (pour percer le fond d’une boîte). Pour des angles précis : Propriétés → Tourner.</p>` },
+    <p><b>Tourner :</b> bouton <b>Tourner en 3D</b> (touche R) : tire un des 3 anneaux, par pas de 15°. Le bouton ⤵ <b>Retourner</b> met l’objet la tête en bas (pour percer le fond d’une boîte). Le bouton ▁ <b>Mettre à plat</b> : clique-le, puis clique sur la face de la pièce qui doit toucher le plateau ; la pièce se pose bien à plat sur cette face. Pour des angles précis : Propriétés → Tourner.</p>` },
   { t: '🕳️ Matière, trou, repère', h: `
     <p>Chaque objet a un rôle :</p>
     <ul><li><b>🧱 Matière</b> : sera imprimé en plastique.</li>

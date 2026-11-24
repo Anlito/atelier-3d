@@ -422,3 +422,10 @@ dialog.dlg.full[open] { display: flex; flex-direction: column; }
 
 /* ===== Rectangle de sélection ===== */
 #selrect { position: absolute; z-index: 5; border: 1.5px dashed #2563eb; background: rgba(37, 99, 235, .08); border-radius: 3px; pointer-events: none; }
+
+/* ===== Couleurs en plus + couleur libre ===== */
+.colors { grid-template-columns: repeat(9, 1fr) !important; gap: 4px !important; }
+.colors .cpick { position: relative; aspect-ratio: 1; border-radius: 50%; border: 2px dashed #94a3b8; cursor: pointer;
+  background: conic-gradient(#ef4444, #f59e0b, #facc15, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444); }
+.colors .cpick.on { border: 2px solid #0001; outline: 2px solid var(--ink); outline-offset: 1px; }
+.colors .cpick input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; border: 0; padding: 0; }
