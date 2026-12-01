@@ -919,7 +919,12 @@ function colorHoleWalls(geo, solids, main) {
     n.subVectors(c, b).cross(b.clone().sub(a)).normalize(); // vers la matière (à l'opposé du vide du trou)
     p.addVectors(a, b).add(c).divideScalar(3).addScaledVector(n, 0.05);
     const owner = solids.find(o => inside(o, p)) || solids.find(o => inside(o, p.clone().addScaledVector(n, -0.1))) || main;
-    const col = new THREE.Color(owner.color);
+    let col = new THREE.Color(owner.color);
+    const vc = owner.mesh.geometry.attributes.color;
+    if (owner.type === 'custom' && owner.params.multi && vc) { // on va chercher la couleur de la surface la plus proche, dans la matière
+      rc.set(p, n); const h = rc.intersectObject(owner.mesh, false)[0];
+      if (h) col = new THREE.Color(vc.getX(h.face.a), vc.getY(h.face.a), vc.getZ(h.face.a));
+    }
     for (let k = 0; k < 9; k += 3) { C[t + k] = col.r; C[t + k + 1] = col.g; C[t + k + 2] = col.b; }
   }
   geo.attributes.color.needsUpdate = true;
@@ -947,15 +952,19 @@ async function mergeSel() {
   const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   geoStore.set(id, new Float32Array(geo.attributes.position.array));
   if (geo.attributes.color) geoStore.set(id + ':c', new Float32Array(geo.attributes.color.array));
-  const multi = !!geo.attributes.color && new Set(solids.map(o => o.params.multi ? 'multi' : o.color)).size > 1;
+  const multi = !!geo.attributes.color && (solids.some(o => o.type === 'custom' && o.params.multi) || new Set(solids.map(o => o.color)).size > 1);
   const size = { x: r2(s.x), y: r2(s.y), z: r2(s.z) };
+  // un trou qui traverse aussi des pièces non sélectionnées reste en place pour les percer (et n'entre pas dans la fusion à défaire)
+  const others = state.objects.filter(x => x.kind === 'solid' && !sel.includes(x));
+  const keep = holes.filter(h => { const hb = worldBox(h); return others.some(x => hb.intersectsBox(worldBox(x))); });
   // On garde les objets d'origine et la position de départ : « Défusionner » pourra les remettre
-  const o = newObj('custom', { kind: solids.length ? 'solid' : 'hole', color: main?.color, size, params: { geoId: id, multi, src: sel.map(ser), frame: { pos: { x: c.x, y: c.y, z: c.z }, size: { ...size } } } });
+  const o = newObj('custom', { kind: solids.length ? 'solid' : 'hole', color: main?.color, size, params: { geoId: id, multi, src: sel.filter(x => !keep.includes(x)).map(ser), frame: { pos: { x: c.x, y: c.y, z: c.z }, size: { ...size } } } });
   o.pos = { x: c.x, y: c.y, z: c.z };
-  removeObjects(sel);
+  removeObjects(sel.filter(x => !keep.includes(x)));
   emit('merge', false);
   addObject(o, { place: false });
-  flash('🔗 Fusion réussie : c’est maintenant une seule pièce. Tu pourras la séparer avec « Défusionner ».');
+  flash('🔗 Fusion réussie : c’est maintenant une seule pièce. Tu pourras la séparer avec « Défusionner ».' +
+    (keep.length ? `<br>Le trou traverse aussi d’autres pièces : il reste en place pour les percer elles aussi.` : ''));
 }
 function unmergeSel() {
   const o = [...state.selected][0];
