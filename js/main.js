@@ -633,7 +633,7 @@ function drillSpec(hit) {
 function drillAt(hit) {
   const s = drillSpec(hit), pr = H.DRILL_PRESETS.find(p => p.k === drill.preset);
   const label = pr && !['round', 'rect'].includes(pr.k) ? pr.label : drill.shape === 'round' ? `Ø${drill.d}` : `${drill.w}×${drill.h}`;
-  const o = newObj(drill.shape === 'round' ? 'cylinder' : 'cube', { kind: 'hole', size: { x: r2(s.size.x), y: r2(s.size.y), z: r2(s.size.z) }, params: { seg: 48, preset: drill.preset }, name: uniqueName('Trou ' + label) });
+  const o = newObj(drill.shape === 'round' ? 'cylinder' : 'cube', { kind: 'hole', size: { x: r2(s.size.x), y: r2(s.size.y), z: r2(s.size.z) }, params: { seg: 48, preset: drill.preset, through: drill.auto }, name: uniqueName('Trou ' + label) });
   o.pos = { x: r2(s.center.x), y: r2(s.center.y), z: r2(s.center.z) };
   o.quat = s.q.toArray();
   emit('drill', false); emit('hole', false);
@@ -929,12 +929,35 @@ function colorHoleWalls(geo, solids, main) {
   }
   geo.attributes.color.needsUpdate = true;
 }
+/**
+ * Avant une fusion : un perçage (outil Percer, « traverser la paroi ») est prolongé dans son sens
+ * pour traverser toutes les pièces sélectionnées qu'il rencontre (par ex. le couvercle ET la boîte).
+ * Renvoie le nombre de perçages prolongés.
+ */
+function extendDrills(holes, solids) {
+  let n = 0;
+  const meshes = solids.map(o => o.mesh);
+  for (const h of holes) {
+    if (!h.params.preset || h.params.through === false || !['cylinder', 'cube'].includes(h.type)) continue;
+    const q = new THREE.Quaternion().fromArray(h.quat), ax = new THREE.Vector3(0, 1, 0).applyQuaternion(q); // axe du perçage, vers l'extérieur
+    const c = new THREE.Vector3(h.pos.x, h.pos.y, h.pos.z), top = c.clone().addScaledVector(ax, h.size.y / 2);
+    const hits = new THREE.Raycaster(top, ax.clone().negate(), 0, 3000).intersectObjects(meshes, false);
+    if (!hits.length) continue;
+    const far = hits[hits.length - 1].distance + 1; // on ressort de 1 mm de la dernière pièce
+    if (far <= h.size.y + 0.05) continue;
+    const mid = top.clone().addScaledVector(ax, -far / 2);
+    h.size = { ...h.size, y: r2(far) }; h.pos = { x: r2(mid.x), y: r2(mid.y), z: r2(mid.z) };
+    syncMesh(h); n++;
+  }
+  return n;
+}
 const vol = o => { const b = worldBox(o); return (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z); };
 async function mergeSel() {
   const sel = [...state.selected].filter(o => o.kind !== 'ghost');
   if (sel.length < 2) return toast('Sélectionne au moins 2 objets pour les fusionner : glisse un rectangle autour, ou Maj + clic sur chacun.');
   const solids = sel.filter(o => o.kind === 'solid'), holes = sel.filter(o => o.kind === 'hole');
   busy(true, 'Fusion en cours…'); await nextFrame();
+  const longer = solids.length > 1 ? extendDrills(holes, solids) : 0;
   let geo;
   // une pièce déjà multicolore garde ses couleurs, les autres prennent leur couleur
   const colored = o => { const g = baked(o); return o.type === 'custom' && o.params.multi && g.attributes.color ? g : paint(g, o.color); };
@@ -964,6 +987,7 @@ async function mergeSel() {
   emit('merge', false);
   addObject(o, { place: false });
   flash('🔗 Fusion réussie : c’est maintenant une seule pièce. Tu pourras la séparer avec « Défusionner ».' +
+    (longer ? `<br>🔩 Perçage prolongé : il traverse toutes les pièces sélectionnées.` : '') +
     (keep.length ? `<br>Le trou traverse aussi d’autres pièces : il reste en place pour les percer elles aussi.` : ''));
 }
 function unmergeSel() {
